@@ -30,7 +30,13 @@ a {
   text-decoration: none;
 }
 
-@media print {
+/* Hide native date placeholders (mm/dd/yyyy) until a date is entered. */
+input[type="date"].date-field[data-empty="true"]::-webkit-datetime-edit,
+input[type="date"].date-field[data-empty="true"]::-webkit-datetime-edit-fields-wrapper {
+  color: transparent;
+}
+
+/* @media print {
   body {
     background: #fff;
   }
@@ -78,4 +84,4 @@ a {
     size: A4 landscape;
     margin: 6mm;
   }
-}
+} */

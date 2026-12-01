@@ -226,8 +226,8 @@ export default function QuotationPage() {
             <div className="border-b border-black text-center text-sm font-bold">Quotation Details</div>
             <div className="space-y-1 p-2 text-sm">
               <div className="flex items-center gap-1"><b className="w-[105px]">Quotation No.:</b><input value={quotationNo} onChange={(e) => setQuotationNo(e.target.value)} className="min-w-0 flex-1 font-semibold outline-none" /></div>
-              <div className="flex items-center gap-1"><b className="w-[105px]">Date:</b><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="min-w-0 flex-1 font-semibold outline-none" /></div>
-              <div className="flex items-center gap-1"><b className="w-[105px]">Due Date:</b><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="min-w-0 flex-1 font-semibold outline-none" /></div>
+              <div className="flex items-center gap-1"><b className="w-[105px]">Date:</b><input type="date" data-empty={!date ? "true" : undefined} className="date-field min-w-0 flex-1 font-semibold outline-none" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+              <div className="flex items-center gap-1"><b className="w-[105px]">Due Date:</b><input type="date" data-empty={!dueDate ? "true" : undefined} className="date-field min-w-0 flex-1 font-semibold outline-none" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
             </div>
           </div>
         </div>

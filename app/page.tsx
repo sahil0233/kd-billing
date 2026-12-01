@@ -13,15 +13,20 @@ type Item = {
   kt: string;
   gwt: number;
   nwt: number;
+  fine: number;
   dShape: string;
   dSize: string;
   dPcs: number;
   dWt: number;
+  diamondRate: number;
+  diamondAmount: number;
+  billAmount: number;
   amount: number;
   img: string;
   sel: boolean;
   bq: number;
   price: number | null;
+  makingAmount: number;
 };
 
 type ParsedInvoiceItem = {
@@ -32,12 +37,16 @@ type ParsedInvoiceItem = {
   kt: string;
   gwt: number;
   nwt: number;
+  fine: number;
   dShape: string;
   dSize: string;
   dPcs: number;
   dWt: number;
   amount: number;
   img: string;
+  diamondRate: number;
+  diamondAmount: number;
+  billAmount: number;
 };
 
 const DEFAULT_COLS = { sr: 23.3, qty: 130, kt: 149.5, shape: 323.3, size: 370.1, pcs: 400.1, wt: 426.2 };
@@ -72,7 +81,7 @@ function unitPrice(it: Item): number {
 }
 
 function lineAmt(it: Item): number {
-  return unitPrice(it) * (it.bq || 1);
+  return it.billAmount || 0;
 }
 
 const load = (key: string): string | null => {
@@ -273,12 +282,16 @@ async function parseInvoicePdf(data: Uint8Array, imgToUrl: (obj: any) => Promise
       kt: r.kt || '',
       gwt: r.gwt || 0,
       nwt: r.nwt || 0,
+      fine: r.fine || 0,
       dShape: r.dShape || '',
       dSize: r.dSize || '',
       dPcs: r.dPcs || 0,
       dWt: r.dWt || 0,
       amount: r.amount || 0,
       img: r.img || '',
+      diamondRate: r.diamondRate || 0,
+      diamondAmount: r.diamondAmount || 0,
+      billAmount: r.billAmount || 0,
     })),
   };
 }
@@ -476,6 +489,7 @@ export default function Page() {
           kt: r.kt,
           gwt: r.gwt,
           nwt: r.nwt,
+          fine: r.fine,
           dShape: r.dShape,
           dSize: r.dSize,
           dPcs: r.dPcs,
@@ -485,6 +499,10 @@ export default function Page() {
           sel: false,
           bq: r.qty || 1,
           price: null,
+          makingAmount: 0,
+          diamondRate: 0,
+          diamondAmount: 0,
+          billAmount: 0,
         })),
       ];
     });
@@ -703,8 +721,8 @@ export default function Page() {
           <h3 className="mb-2 text-center text-[12px] font-black">Invoice Details</h3>
           <div className="space-y-1">
             <div className="grid grid-cols-[82px_1fr] items-center gap-2"><span className="font-bold">Inv No.:</span><input type="text" value={billno} onChange={(e) => setBillno(e.target.value)} className="min-w-0 border-b border-slate-300 px-1 py-0.5 text-[12px] font-bold outline-none" /></div>
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2"><span className="font-bold">Date:</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="min-w-0 border-b border-slate-300 px-1 py-0.5 text-[12px] outline-none" /></div>
-            <div className="grid grid-cols-[82px_1fr] items-center gap-2"><span className="font-bold">Due Date:</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="min-w-0 border-b border-slate-300 px-1 py-0.5 text-[12px] outline-none" /></div>
+            <div className="grid grid-cols-[82px_1fr] items-center gap-2"><span className="font-bold">Date:</span><input type="date" data-empty={!date ? "true" : undefined} value={date} onChange={(e) => setDate(e.target.value)} className="date-field min-w-0 border-b border-slate-300 px-1 py-0.5 text-[12px] outline-none" /></div>
+            <div className="grid grid-cols-[82px_1fr] items-center gap-2"><span className="font-bold">Due Date:</span><input type="date" data-empty={!dueDate ? "true" : undefined} value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="date-field min-w-0 border-b border-slate-300 px-1 py-0.5 text-[12px] outline-none" /></div>
           </div>
         </div>
       </div>
@@ -837,7 +855,7 @@ export default function Page() {
                 {renderBillHeader()}
 
                 <div className="border-t-[1.5px] border-black">
-                  <div className="border-b-[1.5px] border-black bg-white py-1 text-center text-[13px] font-black uppercase text-black">Particulars</div>
+                  <div className="border-b-[1.5px] border-black bg-white py-1 text-center text-[13px] font-black uppercase tracking-wide text-black">Particulars</div>
                   <div className="overflow-x-auto">
                     <table className="w-full table-fixed border-collapse text-[8px] text-black" style={{ minWidth: '1020px' }}>
                       <thead>
@@ -885,21 +903,59 @@ export default function Page() {
                               <td className="border-r border-black px-1 py-2 text-right">{it.gwt.toFixed(3)}</td>
                               <td className="border-r border-black px-1 py-2 text-right">{it.nwt.toFixed(3)}</td>
                               <td className="border-r border-black px-1 py-2 text-center">{it.kt || '—'}</td>
-                              <td className="border-r border-black px-1 py-2 text-right">—</td>
+                              <td className="border-r border-black px-1 py-2 text-right">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.001"
+                                  value={it.fine}
+                                  onChange={(e) => {
+                                    const value = Number.parseFloat(e.target.value);
+                                    updateItem(it.id, { fine: Number.isNaN(value) ? 0 : Math.max(0, value) });
+                                  }}
+                                  className="w-full bg-transparent text-right outline-none"
+                                />
+                              </td>
                             </> : null}
                             <td className="border-r border-black px-1 py-2 text-right">
                               <input type="number" min="0" step="1" value={unitPrice(it)} onChange={(e) => { const value = Number.parseFloat(e.target.value); updateItem(it.id, { price: Number.isNaN(value) ? null : Math.max(0, value) }); }} className="w-full bg-transparent text-right outline-none" />
                             </td>
-                            <td className="border-r border-black px-1 py-2 text-right">{inr(unitPrice(it) * it.bq)}</td>
+                            <td className="border-r border-black px-1 py-2 text-right">
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={it.makingAmount || 0}
+                                onChange={(e) => {
+                                  const value = Number.parseFloat(e.target.value);
+                                  updateItem(it.id, { makingAmount: Number.isNaN(value) ? 0 : Math.max(0, value) });
+                                }}
+                                className="w-full bg-transparent text-right outline-none"
+                              />
+                            </td>
                             {showDia ? <>
-                              <td className="border-r border-black px-1 py-2 text-center">{it.dShape || '—'}</td>
-                              <td className="border-r border-black px-1 py-2 text-center">{it.dSize || '—'}</td>
-                              <td className="border-r border-black px-1 py-2 text-right">{it.dPcs || '—'}</td>
-                              <td className="border-r border-black px-1 py-2 text-right">{it.dWt ? it.dWt.toFixed(3) : '—'}</td>
-                              <td className="border-r border-black px-1 py-2 text-right">—</td>
-                              <td className="border-r border-black px-1 py-2 text-right">—</td>
+                              <td className="border-r border-black px-1 py-2 text-center">
+                                <input type="text" value={it.dShape} onChange={(e) => updateItem(it.id, { dShape: e.target.value })} className="w-full bg-transparent text-center outline-none" />
+                              </td>
+                              <td className="border-r border-black px-1 py-2 text-center">
+                                <input type="text" value={it.dSize} onChange={(e) => updateItem(it.id, { dSize: e.target.value })} className="w-full bg-transparent text-center outline-none" />
+                              </td>
+                              <td className="border-r border-black px-1 py-2 text-right">
+                                <input type="number" min="0" step="1" value={it.dPcs} onChange={(e) => { const value = Number.parseInt(e.target.value, 10); updateItem(it.id, { dPcs: Number.isNaN(value) ? 0 : Math.max(0, value) }); }} className="w-full bg-transparent text-right outline-none" />
+                              </td>
+                              <td className="border-r border-black px-1 py-2 text-right">
+                                <input type="number" min="0" step="0.001" value={it.dWt} onChange={(e) => { const value = Number.parseFloat(e.target.value); updateItem(it.id, { dWt: Number.isNaN(value) ? 0 : Math.max(0, value) }); }} className="w-full bg-transparent text-right outline-none" />
+                              </td>
+                              <td className="border-r border-black px-1 py-2 text-right">
+                                <input type="number" min="0" step="1" value={it.diamondRate} onChange={(e) => { const value = Number.parseFloat(e.target.value); updateItem(it.id, { diamondRate: Number.isNaN(value) ? 0 : Math.max(0, value) }); }} className="w-full bg-transparent text-right outline-none" />
+                              </td>
+                              <td className="border-r border-black px-1 py-2 text-right">
+                                <input type="number" min="0" step="1" value={it.diamondAmount} onChange={(e) => { const value = Number.parseFloat(e.target.value); updateItem(it.id, { diamondAmount: Number.isNaN(value) ? 0 : Math.max(0, value) }); }} className="w-full bg-transparent text-right outline-none" />
+                              </td>
                             </> : null}
-                            <td className="px-1 py-2 text-right font-black">{inr(lineAmt(it))}</td>
+                            <td className="px-1 py-2 text-right font-black">
+                              <input type="number" min="0" step="1" value={it.billAmount} onChange={(e) => { const value = Number.parseFloat(e.target.value); updateItem(it.id, { billAmount: Number.isNaN(value) ? 0 : Math.max(0, value) }); }} className="w-full bg-transparent text-right font-black outline-none" />
+                            </td>
                           </tr>
                         ))}
                       </tbody>

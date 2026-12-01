@@ -345,7 +345,7 @@ export default function QuotationPage() {
         </button>
       </div>
 
-      <div className="mx-auto max-w-[1500px] border-2 border-black bg-white print:max-w-none">
+      <div id="print-invoice" className="mx-auto max-w-[1500px] border-2 border-black bg-white print:max-w-none">
         {/* Header */}
         <div className="flex flex-col border-b border-black md:flex-row">
           <div className="flex items-center justify-center border-b border-black p-2.5 md:w-[380px] md:border-b-0 md:border-r">
@@ -412,7 +412,8 @@ export default function QuotationPage() {
                 <b className="whitespace-nowrap">Date:</b>
                 <input
                   type="date"
-                  className={`${lineInput} print:hidden`}
+                  data-empty={!meta.date ? "true" : undefined}
+                  className={`date-field ${lineInput} print:hidden`}
                   value={meta.date}
                   onChange={(e) => setMeta({ ...meta, date: e.target.value })}
                 />
@@ -422,7 +423,8 @@ export default function QuotationPage() {
                 <b className="whitespace-nowrap">Due Date:</b>
                 <input
                   type="date"
-                  className={`${lineInput} print:hidden`}
+                  data-empty={!meta.dueDate ? "true" : undefined}
+                  className={`date-field ${lineInput} print:hidden`}
                   value={meta.dueDate}
                   onChange={(e) => setMeta({ ...meta, dueDate: e.target.value })}
                 />
