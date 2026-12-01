@@ -13,15 +13,16 @@ type Item = {
   nWt: string;
   kt: string;
   metalRate: string;
+  metalAmtOverride: string;
   makingRate: string;
   makingAmtOverride: string; // empty = auto (making rate x net weight)
   fineOverride: string; // empty = auto (net weight x purity)
-  shape: string;
-  size: string;
-  pcs: string;
-  dWt: string;
-  dRate: string;
+  stones: Stone[];
 };
+
+type Stone = { id: string; shape: string; size: string; pcs: string; weight: string; rate: string; amountOverride: string };
+
+const blankStone = (): Stone => ({ id: uid(), shape: "ROUND", size: "", pcs: "", weight: "", rate: "", amountOverride: "" });
 
 type Charge = { id: string; description: string; amount: string };
 
@@ -56,6 +57,7 @@ const PURITY: Record<string, number> = {
   "14K": 0.595,
   "10K": 0.417,
   "9K": 0.375,
+  "S22K": 0.925,
 };
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -76,14 +78,11 @@ const blankItem = (): Item => ({
   nWt: "",
   kt: "14K",
   metalRate: "",
+  metalAmtOverride: "",
   makingRate: "",
   makingAmtOverride: "",
   fineOverride: "",
-  shape: "ROUND",
-  size: "",
-  pcs: "",
-  dWt: "",
-  dRate: "",
+  stones: [blankStone()],
 });
 
 const DEFAULT_COMPANY: Company = {
@@ -241,13 +240,176 @@ export default function JewelryInvoicePage() {
   const [s, setS] = useState<InvoiceState>(initialState);
   const [hydrated, setHydrated] = useState(false);
   const logoRef = useRef<HTMLInputElement>(null);
+  const manufacturerPdfRef = useRef<HTMLInputElement>(null);
+  const [importStatus, setImportStatus] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+
+  // Import manufacturer rows using their PDF text positions, which keeps adjacent columns distinct.
+  const importManufacturerPdf = async (file: File): Promise<Item[]> => {
+    try {
+      const pdfjs = await import("pdfjs-dist");
+      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      const bytes = await file.arrayBuffer();
+      const doc = await pdfjs.getDocument({ data: bytes }).promise;
+      const rows: { x: number; y: number; text: string; pageNo: number }[] = [];
+      const extractedImages: { data: string; area: number }[] = [];
+      const renderedPages = new Map<number, { canvas: HTMLCanvasElement; viewport: any }>();
+      for (let pageNo = 1; pageNo <= doc.numPages; pageNo += 1) {
+        const page = await doc.getPage(pageNo);
+        const content = await page.getTextContent();
+        for (const raw of content.items) {
+          if (!("str" in raw) || !raw.str.trim()) continue;
+          rows.push({ x: raw.transform[4], y: raw.transform[5], text: raw.str.trim(), pageNo });
+        }
+        // Rendering the page captures inline images even when the PDF stores them as masks,
+        // forms, or other image operators that cannot be decoded as standalone XObjects.
+        const viewport = page.getViewport({ scale: 1.5 });
+        const pageCanvas = document.createElement("canvas");
+        pageCanvas.width = Math.ceil(viewport.width);
+        pageCanvas.height = Math.ceil(viewport.height);
+        const pageContext = pageCanvas.getContext("2d");
+        if (pageContext) {
+          await page.render({ canvas: pageCanvas, canvasContext: pageContext, viewport }).promise;
+          renderedPages.set(pageNo, { canvas: pageCanvas, viewport });
+        }
+        const operators = await page.getOperatorList();
+        const imageIds: string[] = [];
+        operators.fnArray.forEach((op: number, index: number) => {
+          if (op === pdfjs.OPS.paintImageXObject) {
+            const id = operators.argsArray[index]?.[0];
+            if (typeof id === "string") imageIds.push(id);
+          }
+        });
+        for (const imageId of imageIds) {
+          const imageObj: any = await new Promise((resolve) => page.objs.get(imageId, resolve));
+          if (!imageObj || !imageObj.width || !imageObj.height || !imageObj.data) continue;
+          const canvas = document.createElement("canvas");
+          canvas.width = imageObj.width;
+          canvas.height = imageObj.height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) continue;
+          const rgba = new Uint8ClampedArray(imageObj.width * imageObj.height * 4);
+          const source = imageObj.data as Uint8Array;
+          if (source.length === rgba.length) rgba.set(source);
+          else if (source.length === imageObj.width * imageObj.height * 3) {
+            for (let i = 0, j = 0; i < source.length; i += 3, j += 4) {
+              rgba[j] = source[i]; rgba[j + 1] = source[i + 1]; rgba[j + 2] = source[i + 2]; rgba[j + 3] = 255;
+            }
+          } else continue;
+          ctx.putImageData(new ImageData(rgba, imageObj.width, imageObj.height), 0, 0);
+          const max = 420;
+          const scale = Math.min(1, max / Math.max(imageObj.width, imageObj.height));
+          const thumb = document.createElement("canvas");
+          thumb.width = Math.max(1, Math.round(imageObj.width * scale));
+          thumb.height = Math.max(1, Math.round(imageObj.height * scale));
+          thumb.getContext("2d")?.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+          extractedImages.push({ data: thumb.toDataURL("image/jpeg", 0.76), area: imageObj.width * imageObj.height });
+        }
+      }
+      extractedImages.sort((a, b) => b.area - a.area);
+      const parsed: Item[] = [];
+      const anchors = rows.filter((r) => r.x < 34 && /^\d{1,3}$/.test(r.text) && r.y < 500 && r.y > 100);
+      const near = (x: number, y: number, tolerance = 4) => rows.find((r) => Math.abs(r.x - x) < 10 && Math.abs(r.y - y) <= tolerance)?.text ?? "";
+      const valueNear = (x: number, y: number) => near(x, y).replace(/,/g, "");
+      for (const anchor of anchors) {
+        const y = anchor.y;
+        const design = near(37, y + 3);
+        const model = near(37, y - 19);
+        const description = near(37, y - 40);
+        const karatText = near(147, y);
+        const karatMatch = karatText.match(/(?:9|10|14|18|22|24)\s?K/i);
+        const karat = karatMatch ? karatMatch[0].replace(/\s/g, "").toUpperCase() : "14K";
+        const amount = valueNear(343, y);
+        const item: Item = {
+          ...blankItem(),
+          code: [design, model, description].filter(Boolean).join(" / "),
+          qty: valueNear(134, y) || "1",
+          kt: karat,
+          gWt: valueNear(172, y),
+          nWt: valueNear(201, y),
+          fineOverride: valueNear(229, y),
+          metalRate: valueNear(257, y),
+          metalAmtOverride: valueNear(298, y),
+          makingRate: valueNear(315, y),
+          makingAmtOverride: amount,
+          stones: [{ ...blankStone(), weight: valueNear(651, y), rate: valueNear(678, y), amountOverride: valueNear(711, y), shape: near(557, y).toUpperCase(), size: near(600, y), pcs: valueNear(633, y) }],
+          image: "",
+        };
+        const rendered = renderedPages.get(anchor.pageNo);
+        if (rendered) {
+          const [left] = rendered.viewport.convertToViewportPoint(24, y);
+          const [right] = rendered.viewport.convertToViewportPoint(115, y);
+          const topPoint = rendered.viewport.convertToViewportPoint(24, y + 25);
+          const bottomPoint = rendered.viewport.convertToViewportPoint(24, y - 25);
+          const sx = Math.max(0, Math.floor(left));
+          const sy = Math.max(0, Math.floor(topPoint[1]));
+          const sw = Math.min(rendered.canvas.width - sx, Math.ceil(right - left));
+          const sh = Math.min(rendered.canvas.height - sy, Math.ceil(bottomPoint[1] - topPoint[1]));
+          if (sw > 0 && sh > 0) {
+            const crop = document.createElement("canvas");
+            crop.width = sw;
+            crop.height = sh;
+            const cropContext = crop.getContext("2d");
+            cropContext?.drawImage(rendered.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+            const pixels = cropContext?.getImageData(0, 0, sw, sh).data;
+            if (pixels && pixels.some((value, index) => index % 4 !== 3 && value < 238)) {
+              item.image = crop.toDataURL("image/jpeg", 0.82);
+            }
+          }
+        }
+        if (!item.image && extractedImages[parsed.length]) item.image = extractedImages[parsed.length].data;
+        if (item.code && (item.gWt || item.nWt || amount)) parsed.push(item);
+      }
+      if (!parsed.length) {
+        throw new Error("No product rows were detected. Scanned PDFs are not supported yet.");
+      }
+      return parsed;
+    } catch (error) {
+      console.error("Manufacturer PDF import failed", error);
+      throw error;
+    }
+  };
+
+  const importManufacturerPdfs = async (files: File[]) => {
+    setImportBusy(true);
+    setImportStatus(`Importing ${files.length} manufacturer bill${files.length === 1 ? "" : "s"}…`);
+    const imported: Item[] = [];
+    const errors: string[] = [];
+    for (const file of files) {
+      try {
+        imported.push(...(await importManufacturerPdf(file)));
+      } catch {
+        errors.push(file.name);
+      }
+    }
+    if (imported.length) {
+      setS((prev) => ({
+        ...prev,
+        items: [...prev.items.filter((item) => item.code || item.gWt || item.nWt), ...imported],
+      }));
+      const summary = `Imported ${imported.length} product${imported.length === 1 ? "" : "s"} from ${files.length - errors.length} bill${files.length - errors.length === 1 ? "" : "s"}.`;
+      setImportStatus(errors.length ? `${summary} Could not read: ${errors.join(", ")}.` : `${summary} Review the extracted fields before using the invoice.`);
+    } else {
+      setImportStatus(errors.length === files.length
+        ? `No products imported. Check that the PDFs contain readable text and product rows. Failed: ${errors.join(", ")}.`
+        : "No product rows were detected. Scanned PDFs are not supported yet; you can add products manually.");
+    }
+    setImportBusy(false);
+  };
 
   // Load draft from localStorage (client only)
   useEffect(() => {
     try {
       const raw = localStorage.getItem("jewelry-invoice-draft");
       if (raw) {
-        setS(JSON.parse(raw));
+        const saved = JSON.parse(raw);
+        setS({ ...saved, items: (saved.items ?? []).map((item: any) => ({
+          ...item,
+          stones: Array.isArray(item.stones) ? item.stones : [{
+            ...blankStone(), shape: item.shape ?? "ROUND", size: item.size ?? "", pcs: item.pcs ?? "",
+            weight: item.dWt ?? "", rate: item.dRate ?? "", amountOverride: item.dAmtOverride ?? "",
+          }],
+        })) });
       } else {
         setS((p) => ({ ...p, date: new Date().toISOString().slice(0, 10) }));
       }
@@ -288,10 +450,10 @@ export default function JewelryInvoicePage() {
         const purity = PURITY[i.kt] ?? 0;
         const fineAuto = num(i.nWt) * purity;
         const fine = i.fineOverride !== "" && i.fineOverride != null ? num(i.fineOverride) : fineAuto;
-        const metalAmt = fine * num(i.metalRate);
+        const metalAmt = i.metalAmtOverride !== "" && i.metalAmtOverride != null ? num(i.metalAmtOverride) : fine * num(i.metalRate);
         const makingAuto = num(i.makingRate) * num(i.nWt);
         const makingAmt = i.makingAmtOverride !== "" ? num(i.makingAmtOverride) : makingAuto;
-        const dAmt = num(i.dWt) * num(i.dRate);
+        const dAmt = (i.stones ?? []).reduce((sum, stone) => sum + (stone.amountOverride !== "" ? num(stone.amountOverride) : num(stone.weight) * num(stone.rate)), 0);
         return { fine, fineAuto, metalAmt, makingAuto, makingAmt, dAmt, total: metalAmt + makingAmt + dAmt };
       }),
     [s.items]
@@ -299,7 +461,7 @@ export default function JewelryInvoicePage() {
 
   const totals = useMemo(() => {
     const fine = rows.reduce((a, r) => a + r.fine, 0);
-    const dWt = s.items.reduce((a, i) => a + num(i.dWt), 0);
+    const dWt = s.items.reduce((a, i) => a + (i.stones ?? []).reduce((sum, stone) => sum + num(stone.weight), 0), 0);
     const sub = rows.reduce((a, r) => a + r.total, 0);
     const charges = s.charges.reduce((a, c) => a + num(c.amount), 0);
     return { fine, dWt, sub, charges, final: sub + charges };
@@ -339,6 +501,26 @@ export default function JewelryInvoicePage() {
       <div className="no-print mx-auto mb-4 flex max-w-[1400px] items-center justify-between px-4">
         <h1 className="text-lg font-semibold text-neutral-900">Jewelry Invoice</h1>
         <div className="flex gap-2">
+          <input
+            ref={manufacturerPdfRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              if (files.length) void importManufacturerPdfs(files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={importBusy}
+            onClick={() => manufacturerPdfRef.current?.click()}
+            className="rounded border border-neutral-800 bg-white px-3 py-1.5 text-sm font-medium text-neutral-900 hover:bg-neutral-100 disabled:opacity-50"
+          >
+            {importBusy ? "Importing PDFs…" : "Import Manufacturer Bills"}
+          </button>
           <button
             onClick={() => patch({ items: [...s.items, blankItem()] })}
             className="rounded border border-neutral-800 bg-white px-3 py-1.5 text-sm font-medium text-neutral-900 hover:bg-neutral-100"
@@ -359,6 +541,11 @@ export default function JewelryInvoicePage() {
           </button>
         </div>
       </div>
+      {importStatus && (
+        <div className="no-print mx-auto mb-3 max-w-[1400px] px-4 text-sm text-neutral-700" role="status">
+          {importStatus}
+        </div>
+      )}
 
       {/* Invoice sheet */}
       <div className="mx-auto max-w-[1400px] overflow-x-auto px-4 print:max-w-none print:overflow-visible print:px-0">
@@ -555,9 +742,9 @@ export default function JewelryInvoicePage() {
                       />
                     </td>
                     <td className={td}><NumField value={it.metalRate} onChange={(v) => patchItem(it.id, { metalRate: v })} /></td>
-                    <td className={`${td} px-1 py-1 text-right`}>{r.metalAmt ? money(r.metalAmt) : ""}</td>
+                    <td className={td}><NumField value={it.metalAmtOverride != null && it.metalAmtOverride !== "" ? it.metalAmtOverride : r.metalAmt ? String(+r.metalAmt.toFixed(2)) : ""} onChange={(v) => patchItem(it.id, { metalAmtOverride: v })} /></td>
 
-                    <td className={td}><NumField value={it.makingRate} onChange={(v) => patchItem(it.id, { makingRate: v })} /></td>
+                    <td className={td}><NumField value={it.makingRate} onChange={(v) => patchItem(it.id, { makingRate: v, makingAmtOverride: "" })} /></td>
                     <td className={td}>
                       <NumField
                         value={it.makingAmtOverride !== "" ? it.makingAmtOverride : r.makingAuto ? String(+r.makingAuto.toFixed(2)) : ""}
@@ -565,12 +752,22 @@ export default function JewelryInvoicePage() {
                       />
                     </td>
 
-                    <td className={td}><Field value={it.shape} onChange={(v) => patchItem(it.id, { shape: v.toUpperCase() })} /></td>
-                    <td className={td}><Field value={it.size} placeholder="-" align="center" onChange={(v) => patchItem(it.id, { size: v })} /></td>
-                    <td className={td}><NumField value={it.pcs} onChange={(v) => patchItem(it.id, { pcs: v })} /></td>
-                    <td className={td}><NumField value={it.dWt} onChange={(v) => patchItem(it.id, { dWt: v })} /></td>
-                    <td className={td}><NumField value={it.dRate} onChange={(v) => patchItem(it.id, { dRate: v })} /></td>
-                    <td className={`${td} px-1 py-1 text-right`}>{r.dAmt ? money(r.dAmt) : ""}</td>
+                    {(["shape", "size", "pcs", "weight", "rate", "amountOverride"] as const).map((field) => (
+                      <td key={field} className={`${td} p-0`}>
+                        {(it.stones ?? [blankStone()]).map((stone, stoneIndex) => (
+                          <div key={stone.id} className="flex min-h-[34px] items-center border-b border-neutral-200 last:border-b-0">
+                            {field === "shape" ? <Field value={stone.shape} onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, shape: v.toUpperCase() } : x) })} /> : null}
+                            {field === "size" ? <Field value={stone.size} placeholder="-" align="center" onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, size: v } : x) })} /> : null}
+                            {field === "pcs" ? <NumField value={stone.pcs} onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, pcs: v } : x) })} /> : null}
+                            {field === "weight" ? <NumField value={stone.weight} onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, weight: v } : x) })} /> : null}
+                            {field === "rate" ? <NumField value={stone.rate} onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, rate: v, amountOverride: "" } : x) })} /> : null}
+                            {field === "amountOverride" ? <NumField value={stone.amountOverride !== "" ? stone.amountOverride : num(stone.weight) * num(stone.rate) ? String(+(num(stone.weight) * num(stone.rate)).toFixed(2)) : ""} onChange={(v) => patchItem(it.id, { stones: it.stones.map((x) => x.id === stone.id ? { ...x, amountOverride: v } : x) })} /> : null}
+                            {field === "amountOverride" && it.stones.length > 1 ? <button type="button" title="Remove stone row" className="no-print px-1 text-neutral-400 hover:text-black" onClick={() => patchItem(it.id, { stones: it.stones.filter((x) => x.id !== stone.id) })}>×</button> : null}
+                          </div>
+                        ))}
+                        {field === "amountOverride" ? <button type="button" className="no-print w-full border-t border-dashed border-neutral-300 py-1 text-[10px] text-neutral-600 hover:bg-neutral-100" onClick={() => patchItem(it.id, { stones: [...it.stones, blankStone()] })}>+ Stone</button> : null}
+                      </td>
+                    ))}
 
                     <td className={`${td} bg-neutral-50 px-1 py-1 text-right font-bold`}>{r.total ? `₹${money(r.total)}` : ""}</td>
                     <td className="no-print border-l border-neutral-300 text-center align-top">
